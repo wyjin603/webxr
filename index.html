@@ -173,7 +173,8 @@
             <button id="play-sweep-btn" class="secondary-btn">🔊 Play Sweep (20–20kHz)</button>
             <button id="play-continuous-multiband-btn" class="secondary-btn">🔁 Multiband (2Hz, 10s)</button>
             <button id="play-continuous-multiband-30-btn" class="secondary-btn">🔁 Multiband (2Hz, 30s)</button>
-            <button id="play-continuous-multiband-5min-btn" class="secondary-btn">🔁 Multiband (2Hz, 5min)</button>
+            <button id="auto-run-btn" class="primary-btn">▶ Auto Run (3 min, hands-free)</button>
+            <button id="play-continuous-multiband-5min-btn" class="secondary-btn">🔁 Multiband (2Hz, 2.5min)</button>
             <button id="play-dualband-10hz-btn" class="secondary-btn">🔁 Multiband (10Hz, 30s)</button>
             <button id="play-dualband-2hz-hvac-btn" class="secondary-btn">🔁 Dualband+HVAC (2Hz, 150s)</button>
             <button id="play-dualband-2hz-music-btn" class="secondary-btn">🔁 Dualband+Music (2Hz, 150s)</button>
@@ -372,6 +373,7 @@
                 this.playContinuousMultibandBtn = document.getElementById('play-continuous-multiband-btn');
                 this.playContinuousMultiband30Btn = document.getElementById('play-continuous-multiband-30-btn');
                 this.playContinuousMultiband5minBtn = document.getElementById('play-continuous-multiband-5min-btn');
+                this.autoRunBtn = document.getElementById('auto-run-btn');
                 this.playDualband10HzBtn = document.getElementById('play-dualband-10hz-btn');
                 this.playDualband2HzHvacBtn = document.getElementById('play-dualband-2hz-hvac-btn');
                 this.playDualband2HzMusicBtn = document.getElementById('play-dualband-2hz-music-btn');
@@ -483,6 +485,11 @@
                     console.log('Continuous multiband 30s button clicked!');
                     e.preventDefault();
                     this.playContinuousMultiband30();
+                });
+
+                this.autoRunBtn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    this.autoRun(3);
                 });
 
                 this.playContinuousMultiband5minBtn.addEventListener('click', (e) => {
@@ -2953,7 +2960,7 @@
                     const startTime = Date.now();
                     const startTimeSeconds = startTime / 1000;
                     this.ensureRecordingStartLogged();
-                    this.chirpTimingLog.push(`Continuous Multiband Chirp Sequence Started at ${startTimeSeconds} (2Hz for 5min, 10-16kHz)`);
+                    this.chirpTimingLog.push(`Continuous Multiband Chirp Sequence Started at ${startTimeSeconds} (2Hz for 2.5min, 10-16kHz)`);
                     this.logClockSync('playback_start', this.chirpPlaybackContext);
 
                     this.continuousMultiband5minInterval = setInterval(async () => {
@@ -2986,16 +2993,16 @@
                         const endTime = Date.now();
                         const endTimeSeconds = endTime / 1000;
                         this.chirpTimingLog.push(`Continuous Multiband Chirp Sequence Completed at ${endTimeSeconds} (${this.continuousMultiband5minCount} chirps total)`);
-                        this.updateStatus(`Continuous multiband chirp completed: ${this.continuousMultiband5minCount} chirps in 5 minutes`, 'success');
-                        this.playContinuousMultiband5minBtn.textContent = '🔁 Multiband (2Hz, 5min)';
+                        this.updateStatus(`Continuous multiband chirp completed: ${this.continuousMultiband5minCount} chirps in 2.5 minutes`, 'success');
+                        this.playContinuousMultiband5minBtn.textContent = '🔁 Multiband (2Hz, 2.5min)';
                         this.playContinuousMultiband5minBtn.disabled = false;
                     }, 150000);
 
-                    this.updateStatus('Continuous multiband chirp started: 2Hz for 5 minutes', 'success');
+                    this.updateStatus('Continuous multiband chirp started: 2Hz for 2.5 minutes', 'success');
                 } catch (error) {
                     console.error('Failed to start continuous multiband 5min:', error);
                     this.updateStatus('Failed to start continuous multiband 5min: ' + error.message, 'error');
-                    this.playContinuousMultiband5minBtn.textContent = '🔁 Multiband (2Hz, 5min)';
+                    this.playContinuousMultiband5minBtn.textContent = '🔁 Multiband (2Hz, 2.5min)';
                     this.playContinuousMultiband5minBtn.disabled = false;
                     this.stopContinuousMultiband5min();
                 }
@@ -3010,6 +3017,156 @@
                     clearTimeout(this.continuousMultiband5minTimeout);
                     this.continuousMultiband5minTimeout = null;
                 }
+            }
+
+            // ---------------------------------------------------------------
+            // Hands-free capture: one click does XR -> mic -> chirps -> upload.
+            // Needed because the 2D buttons are unreachable once the headset is
+            // in an immersive session.
+            // ---------------------------------------------------------------
+            async autoRun(minutes = 3) {
+                if (this.autoRunActive) {
+                    this.updateStatus('Auto run already in progress', 'warning');
+                    return;
+                }
+                this.autoRunActive = true;
+                const btn = this.autoRunBtn;
+                const label = btn ? btn.textContent : '';
+                if (btn) { btn.disabled = true; }
+                try {
+                    // 0. The microphone prompt cannot be answered from inside an
+                    //    immersive session, so settle permission while still in 2D.
+                    let micGranted = true;
+                    try {
+                        if (navigator.permissions && navigator.permissions.query) {
+                            const st = await navigator.permissions.query({ name: 'microphone' });
+                            micGranted = (st.state === 'granted');
+                        }
+                    } catch (e) { micGranted = true; }   // query unsupported: assume granted
+                    if (!micGranted && (!this.audioContext || this.audioContext.state === 'closed')) {
+                        this.updateStatus('Auto run: granting microphone first, then press Auto Run again', 'warning');
+                        if (btn) btn.textContent = 'allow the mic, then press again';
+                        await this.initializeAudio();
+                        await this.autoRunBeep(1);
+                        this.updateStatus('Microphone ready. Put the headset on and press Auto Run.', 'success');
+                        return;
+                    }
+
+                    // 1. immersive session first: it needs the click's user activation
+                    if (!this.isRunning) {
+                        this.updateStatus('Auto run 1/4: entering WebXR...', 'warning');
+                        if (btn) btn.textContent = '1/4 entering VR...';
+                        await this.toggleWebXR();
+                    }
+                    // 2. microphone (permission is already granted for this origin
+                    //    after the first run, so no activation is needed here)
+                    if (!this.audioContext || this.audioContext.state === 'closed') {
+                        this.updateStatus('Auto run 2/4: starting microphone...', 'warning');
+                        if (btn) btn.textContent = '2/4 starting mic...';
+                        await this.initializeAudio();
+                    }
+                    if (!this.audioContext || this.audioContext.state === 'closed') {
+                        throw new Error('microphone did not start');
+                    }
+                    // 3. chirp train
+                    this.updateStatus(`Auto run 3/4: probing for ${minutes} min...`, 'warning');
+                    if (btn) btn.textContent = '3/4 probing...';
+                    await this.playAutoChirps(minutes, btn);
+                    // 4. stop capture, then upload
+                    this.updateStatus('Auto run 4/4: uploading...', 'warning');
+                    if (btn) btn.textContent = '4/4 uploading...';
+                    this.stopAudio();
+                    await new Promise(r => setTimeout(r, 1200));   // let the recorder flush
+                    await this.autoRunBeep(1);
+                    await this.exportData();
+                    await this.autoRunBeep(2);
+                    this.updateStatus('Auto run finished and uploaded', 'success');
+                } catch (error) {
+                    console.error('Auto run failed:', error);
+                    this.updateStatus('Auto run failed: ' + error.message, 'error');
+                    await this.autoRunBeep(3);
+                } finally {
+                    this.autoRunActive = false;
+                    if (btn) { btn.disabled = false; btn.textContent = label || '▶ Auto Run (3 min, hands-free)'; }
+                }
+            }
+
+            async playAutoChirps(minutes, btn) {
+                await this.ensurePlaybackReady();
+                if (this.chirp3LoadPromise) { await this.chirp3LoadPromise; }
+                if (!this.chirpAudio3) { throw new Error('multiband chirp audio not available'); }
+                if (this.chirpPlaybackContext.state === 'suspended') {
+                    await this.chirpPlaybackContext.resume();
+                }
+                this.stopContinuousMultiband();
+                this.stopContinuousMultiband30();
+                this.stopContinuousMultiband5min();
+                this.stopDualband10Hz();
+
+                const periodMs = 500;                                   // 2 Hz
+                const durationMs = Math.round(minutes * 60 * 1000);
+                const total = Math.round(durationMs / periodMs);
+                let count = 0;
+
+                const startSeconds = Date.now() / 1000;
+                this.ensureRecordingStartLogged();
+                this.chirpTimingLog.push(
+                    `Continuous Multiband Chirp Sequence Started at ${startSeconds} (2Hz for ${minutes}min, 10-16kHz, auto-run)`);
+                this.logClockSync('playback_start', this.chirpPlaybackContext);
+
+                return new Promise((resolve) => {
+                    this.autoRunInterval = setInterval(() => {
+                        try {
+                            const nowSeconds = Date.now() / 1000;
+                            const sched = this.scheduleChirp(this.chirpAudio3);
+                            count++;
+                            this.chirpTimingLog.push(
+                                `Continuous Multiband Chirp ${count}/${total} at ${nowSeconds}${this.chirpFields(sched)}`);
+                            if (this.audioData) {
+                                this.audioData.push({
+                                    timestamp: Date.now(),
+                                    event: 'auto_run_chirp',
+                                    sequence_number: count,
+                                    frequency_range: '10-16kHz',
+                                    duration: this.chirpAudio3.duration * 1000
+                                });
+                            }
+                            if (btn && count % 10 === 0) {
+                                btn.textContent = `3/4 probing ${count}/${total}`;
+                            }
+                        } catch (e) {
+                            console.error('auto-run chirp error:', e);
+                        }
+                    }, periodMs);
+
+                    this.autoRunTimeout = setTimeout(() => {
+                        clearInterval(this.autoRunInterval); this.autoRunInterval = null;
+                        this.autoRunTimeout = null;
+                        this.chirpTimingLog.push(
+                            `Continuous Multiband Chirp Sequence Completed at ${Date.now() / 1000} (${count} chirps total)`);
+                        resolve(count);
+                    }, durationMs);
+                });
+            }
+
+            // Short tones so the wearer knows where the run is without taking the
+            // headset off. Played after the recorder has stopped, so they are not
+            // captured in the session audio.
+            async autoRunBeep(times) {
+                try {
+                    const ctx = this.chirpPlaybackContext;
+                    if (!ctx || ctx.state === 'closed') return;
+                    if (ctx.state === 'suspended') { await ctx.resume(); }
+                    for (let i = 0; i < times; i++) {
+                        const osc = ctx.createOscillator();
+                        const gain = ctx.createGain();
+                        osc.frequency.value = 880;
+                        gain.gain.value = 0.12;
+                        osc.connect(gain); gain.connect(ctx.destination);
+                        osc.start(); osc.stop(ctx.currentTime + 0.14);
+                        await new Promise(r => setTimeout(r, 230));
+                    }
+                } catch (e) { /* audible feedback is best-effort */ }
             }
 
             async playDualband10Hz() {
@@ -3677,7 +3834,7 @@
                 this.playSweepBtn.textContent = '🔊 Play Sweep (20–20kHz)';
                 this.playContinuousMultibandBtn.textContent = '🔁 Multiband (2Hz, 10s)';
                 this.playContinuousMultiband30Btn.textContent = '🔁 Multiband (2Hz, 30s)';
-                this.playContinuousMultiband5minBtn.textContent = '🔁 Multiband (2Hz, 5min)';
+                this.playContinuousMultiband5minBtn.textContent = '🔁 Multiband (2Hz, 2.5min)';
                 this.playDualband10HzBtn.textContent = '🔁 Multiband (10Hz, 30s)';
                 this.playDualband2HzHvacBtn.textContent = '🔁 Dualband+HVAC (2Hz, 150s)';
                 this.playDualband2HzMusicBtn.textContent = '🔁 Dualband+Music (2Hz, 150s)';
