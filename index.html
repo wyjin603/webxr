@@ -806,6 +806,10 @@
                     const layer = new XRWebGLLayer(this.xrSession, this.gl);
                     this.xrSession.updateRenderState({ baseLayer: layer });
 
+                    // Record which mode we actually got: an inline fallback yields the
+                    // 'viewer' reference space and therefore zero poses.
+                    this.xrSessionMetadata.sessionMode = sessionMode;
+
                     // Get reference space with fallback and capture metadata
                     try {
                         this.xrRefSpace = await this.xrSession.requestReferenceSpace('local-floor');
@@ -3058,6 +3062,18 @@
                         if (btn) btn.textContent = '1/4 entering VR...';
                         await this.toggleWebXR();
                     }
+                    // 1b. Refuse to record without real 6-DoF pose. An inline session
+                    //     falls back to the 'viewer' reference space, whose origin is the
+                    //     viewer itself, so every logged pose is the identity and the
+                    //     echo back-projection has nothing to work with.
+                    const mode = this.xrSessionMetadata ? this.xrSessionMetadata.sessionMode : null;
+                    const ref = this.xrSessionMetadata ? this.xrSessionMetadata.referenceSpaceType : null;
+                    if (mode !== 'immersive-vr' || (ref !== 'local-floor' && ref !== 'local')) {
+                        throw new Error(
+                            `no 6-DoF tracking (session=${mode || 'none'}, reference space=${ref || 'none'}). ` +
+                            'Run this on the headset in an immersive session; an inline session logs only zero poses.');
+                    }
+
                     // 2. microphone (permission is already granted for this origin
                     //    after the first run, so no activation is needed here)
                     if (!this.audioContext || this.audioContext.state === 'closed') {
