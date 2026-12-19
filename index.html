@@ -3038,6 +3038,11 @@
                 const label = btn ? btn.textContent : '';
                 if (btn) { btn.disabled = true; }
                 try {
+                    // 0a. Start from an empty buffer. Without this the chirp log and
+                    //     the XR path log keep the previous run's rows while the audio
+                    //     holds only the new one, so the export mixes two sessions.
+                    this.clearData();
+
                     // 0. The microphone prompt cannot be answered from inside an
                     //    immersive session, so settle permission while still in 2D.
                     let micGranted = true;
